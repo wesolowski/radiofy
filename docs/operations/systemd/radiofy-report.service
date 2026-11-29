@@ -1,0 +1,14 @@
+[Unit]
+Description=Radiofy report page on the local network
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/radiofy
+Environment=BUN=/usr/local/bin/bun
+ExecStart=/bin/sh -c 'exec "$BUN" run report:serve'
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

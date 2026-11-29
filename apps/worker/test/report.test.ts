@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import {
   type Db,
   applyMigrations,
+  crawlRunsRepo,
+  matchesRepo,
   openInMemoryDb,
   playsRepo,
   songsRepo,
@@ -202,14 +204,25 @@ describe('renderReport: freshness', () => {
   const dotsIn = (html: string): string[] =>
     [...html.matchAll(/<span class="dot([^"]*)"/g)].map((m) => m[1]?.trim() ?? '');
 
-  test('marks a playlist that has not been updated in over a day and a half', () => {
+  test('marks a playlist that missed its weekly update', () => {
     const run = syncRunsRepo.open(db, {
       station: STATION.id,
-      startedAt: '2026-05-20T04:00:00.000Z',
+      startedAt: '2026-05-17T04:00:00.000Z',
     });
-    syncRunsRepo.close(db, run.id, '2026-05-20T04:00:30.000Z', 400, null);
+    syncRunsRepo.close(db, run.id, '2026-05-17T04:00:30.000Z', 400, null);
 
     expect(dotsIn(renderReport(buildReport(options())))).toContain('bad');
+  });
+
+  test('leaves a playlist unmarked mid-week after its weekly update', () => {
+    const run = syncRunsRepo.open(db, {
+      station: STATION.id,
+      startedAt: '2026-05-21T04:00:00.000Z',
+    });
+    syncRunsRepo.close(db, run.id, '2026-05-21T04:00:30.000Z', 400, null);
+
+    const dots = dotsIn(renderReport(buildReport(options())));
+    expect(dots.filter((d) => d === '')).toHaveLength(1);
   });
 
   test('leaves a recently updated playlist unmarked', () => {
@@ -224,6 +237,89 @@ describe('renderReport: freshness', () => {
   });
 });
 
+describe('renderReport: dashboard', () => {
+  const seedMatched = (title: string, playedAt: string): void => {
+    seedPlays(title, 'Artist', 1, playedAt);
+    const song = songsRepo.upsertByNormalizedKey(db, {
+      normalizedKey: `artist|${title.toLowerCase()}`,
+      primaryArtist: 'Artist',
+      allArtists: 'Artist',
+      title,
+    });
+    matchesRepo.upsert(db, {
+      songId: song.id,
+      spotifyTrackId: '0jXQrPLm0jKZTXdQRZzj1n',
+      score: 0.9,
+      matchedAt: playedAt,
+      sourceOfTruth: 'auto',
+    });
+  };
+
+  const weekTops = (html: string): string[] =>
+    [...html.matchAll(/<ol class="week-top">([\s\S]*?)<\/ol>/g)].map((m) => m[1] ?? '');
+
+  test('draws a run timeline that names a failure, escaped', () => {
+    const run = syncRunsRepo.open(db, {
+      station: STATION.id,
+      startedAt: '2026-05-25T04:00:00.000Z',
+    });
+    syncRunsRepo.close(db, run.id, '2026-05-25T04:00:30.000Z', null, '<oops> & gone');
+
+    const html = renderReport(buildReport(options()));
+
+    expect(html).toMatch(/<svg[^>]*class="timeline"/);
+    expect(html).toMatch(/<circle[^>]*class="bad"[^>]*>\s*<title>[^<]*&lt;oops&gt; &amp; gone/);
+  });
+
+  test('counts how many of the week’s songs were found on Spotify', () => {
+    seedMatched('Found One', '2026-05-24T10:00:00.000Z');
+    seedPlays('Lost One', 'Artist', 1, '2026-05-24T11:00:00.000Z');
+    seedPlays('Lost Two', 'Artist', 2, '2026-05-24T12:00:00.000Z');
+
+    expect(renderReport(buildReport(options()))).toContain('1 of 3 found');
+  });
+
+  test('offers eight weeks per station with the newest one selected', () => {
+    const html = renderReport(buildReport(options()));
+    const radios = [...html.matchAll(/<input type="radio" name="week-zet"[^>]*>/g)].map(
+      (m) => m[0],
+    );
+
+    expect(radios).toHaveLength(8);
+    expect(radios[0]).toContain('checked');
+    expect(radios.slice(1).some((r) => r.includes('checked'))).toBe(false);
+  });
+
+  test('shows at most ten songs for a week', () => {
+    for (let i = 0; i < 12; i++) seedPlays(`Song ${i}`, 'Artist', 1, '2026-05-24T10:00:00.000Z');
+
+    const first = weekTops(renderReport(buildReport(options())))[0] ?? '';
+
+    expect([...first.matchAll(/<li/g)]).toHaveLength(10);
+  });
+
+  test('draws a failed run on top of successful ones finished at the same moment', () => {
+    const at = '2026-05-25T04:00:30.000Z';
+    const bad = crawlRunsRepo.open(db, { station: STATION.id, day: '2026-05-23', startedAt: at });
+    crawlRunsRepo.close(db, bad.id, at, null, 'source down');
+    const ok = crawlRunsRepo.open(db, { station: STATION.id, day: '2026-05-24', startedAt: at });
+    crawlRunsRepo.close(db, ok.id, at, 250, null);
+
+    const classes = [
+      ...renderReport(buildReport(options())).matchAll(/<circle[^>]*class="([^"]*)"/g),
+    ].map((m) => m[1]);
+
+    expect(classes).toEqual(['ok crawl', 'bad crawl']);
+  });
+
+  test('says a week had no plays instead of drawing empty bars', () => {
+    const html = renderReport(buildReport(options()));
+
+    expect(html).toContain('No plays this week');
+    expect(html).not.toContain('<rect');
+  });
+});
+
 describe('runReport', () => {
   test('writes the file and hands back where it went', () => {
     const outPath = join(dir, 'nested', 'report.html');
@@ -233,5 +329,42 @@ describe('runReport', () => {
     expect(path).toBe(outPath);
     expect(existsSync(outPath)).toBe(true);
     expect(readFileSync(outPath, 'utf-8')).toContain('Radiofy report');
+  });
+});
+
+describe('renderReport: timeline bounds', () => {
+  test('draws a run from the current week inside the timeline', () => {
+    const run = syncRunsRepo.open(db, {
+      station: STATION.id,
+      startedAt: '2026-05-26T04:00:00.000Z',
+    });
+    syncRunsRepo.close(db, run.id, '2026-05-26T04:00:30.000Z', 400, null);
+
+    const cx = Number(
+      /<circle cx="([\d.]+)"/.exec(renderReport(buildReport(options())))?.[1] ?? 'NaN',
+    );
+
+    expect(cx).toBeGreaterThan(110);
+    expect(cx).toBeLessThanOrEqual(590);
+  });
+});
+
+describe('renderReport: failures in writing', () => {
+  test('lists each failed run as text, so it reads on a phone', () => {
+    const run = syncRunsRepo.open(db, {
+      station: STATION.id,
+      startedAt: '2026-05-25T04:00:00.000Z',
+    });
+    syncRunsRepo.close(db, run.id, '2026-05-25T04:00:30.000Z', null, 'token <revoked>');
+
+    const html = renderReport(buildReport(options()));
+
+    expect(html).toMatch(
+      /<ul class="failures">[\s\S]*ZET[\s\S]*token &lt;revoked&gt;[\s\S]*<\/ul>/,
+    );
+  });
+
+  test('says there were no failures when there were none', () => {
+    expect(renderReport(buildReport(options()))).toContain('No failures in the last eight weeks.');
   });
 });

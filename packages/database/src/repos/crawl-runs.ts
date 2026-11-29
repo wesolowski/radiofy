@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import { type CrawlRun, type NewCrawlRun, crawlRuns } from '../schema.ts';
 
@@ -53,6 +53,14 @@ export const crawlRunsRepo = {
       .orderBy(desc(crawlRuns.finishedAt))
       .limit(1)
       .get(),
+
+  finishedSince: (db: Db, fromIso: string): CrawlRun[] =>
+    db
+      .select()
+      .from(crawlRuns)
+      .where(and(isNotNull(crawlRuns.finishedAt), gte(crawlRuns.finishedAt, fromIso)))
+      .orderBy(asc(crawlRuns.finishedAt))
+      .all(),
 
   countClosedOlderThan: (db: Db, cutoffIso: string): number => {
     const row = db
