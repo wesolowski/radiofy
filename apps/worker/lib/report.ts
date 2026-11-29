@@ -2,7 +2,16 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { type Db, openDb, syncRunsRepo, unmatchedRepo } from '@radiofy/database';
 import { type Chart, type Station, loadCharts, loadStations, logger } from '@radiofy/shared';
+import {
+  type History,
+  type RunMark,
+  type StationHistory,
+  type TopSong,
+  buildHistory,
+} from './report-history.ts';
 import { runTopPlayed } from './top-played.ts';
+
+export type { TopSong } from './report-history.ts';
 
 const DEFAULT_OUT_PATH = 'storage/report.html';
 const TOP_SONGS = 20;
@@ -16,13 +25,6 @@ export interface ReportOptions {
   chartsPath?: string;
   outPath?: string;
   now?: () => Date;
-}
-
-export interface TopSong {
-  rank: number;
-  title: string;
-  primaryArtist: string;
-  plays: number;
 }
 
 export interface StationBlock {
@@ -64,6 +66,7 @@ export interface ReportModel {
   stations: StationBlock[];
   charts: ChartBlock[];
   unmatched: UnmatchedRow[];
+  history: History;
 }
 
 const stationBlock = (db: Db, station: Station, songs: TopSong[]): StationBlock => {
@@ -144,6 +147,7 @@ export const buildReport = (options: ReportOptions = {}): ReportModel => {
     stations: stations.map((s) => stationBlock(db, s, songsFor(s.id))),
     charts: charts.map((c) => chartBlock(db, c)),
     unmatched,
+    history: buildHistory(db, stations, charts, now()),
   };
 };
 
@@ -176,7 +180,8 @@ const formatMoment = (iso: string | null): string => {
   return `${date}, ${time}`;
 };
 
-const STALE_AFTER_HOURS = 36;
+/** Playlists refresh weekly; a day of grace covers a late or slow run. */
+const STALE_AFTER_HOURS = 8 * 24;
 
 const isStale = (iso: string | null, now: Date): boolean =>
   iso === null || now.getTime() - new Date(iso).getTime() > STALE_AFTER_HOURS * 3_600_000;
@@ -281,6 +286,53 @@ th:last-child, td:last-child { padding-right: 0; }
 td.num, th.num { text-align: right; white-space: nowrap; }
 td.bad { color: var(--onair); }
 .empty { color: var(--soft); padding: 18px 0; border-bottom: 1px solid var(--rule); }
+svg.timeline { width: 100%; height: auto; display: block; margin-top: 8px; }
+svg.timeline text { font-size: 11px; fill: var(--soft); }
+svg.timeline line { stroke: var(--rule); stroke-width: 1; }
+svg.timeline circle.ok { fill: var(--healthy); }
+svg.timeline circle.bad { fill: var(--onair); }
+svg.timeline circle.crawl { opacity: 0.45; }
+.legend { color: var(--soft); font-size: 0.85rem; margin: 6px 0 0; }
+ul.failures { list-style: none; margin: 10px 0 0; padding: 0; font-size: 0.9rem; }
+ul.failures li { color: var(--onair); padding: 6px 0; border-bottom: 1px solid var(--rule); }
+ul.failures .when { color: var(--soft); margin-right: 8px; }
+.cov-row {
+  display: grid;
+  grid-template-columns: 8.5rem 1fr 7.5rem;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 0.9rem;
+}
+.cov-row svg { width: 100%; height: 12px; display: block; }
+.cov-row .found { fill: var(--healthy); }
+.cov-row .miss { fill: var(--onair); }
+.cov-row .num { text-align: right; color: var(--soft); white-space: nowrap; }
+h3 { font-size: 1.05rem; margin: 22px 0 4px; }
+.weeks input { position: absolute; opacity: 0; pointer-events: none; }
+.weeks label {
+  display: inline-block;
+  padding: 4px 10px;
+  margin: 8px 6px 0 0;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  font-size: 0.8rem;
+  cursor: pointer;
+  color: var(--soft);
+}
+.weeks input:checked + label { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.weeks input:focus-visible + label { outline: 2px solid var(--onair); }
+.weeks .panel { display: none; margin-top: 8px; }
+${Array.from(
+  { length: 8 },
+  (_, i) =>
+    `.weeks input:nth-of-type(${i + 1}):checked ~ .panel:nth-of-type(${i + 1}) { display: block; }`,
+).join('\n')}
+@media (max-width: 540px) {
+  .cov-row { grid-template-columns: 6rem 1fr; }
+  .cov-row .num { grid-column: 2; text-align: left; }
+}
 @media (max-width: 540px) {
   li.song { grid-template-columns: 2.5rem 1fr; }
   .plays { grid-column: 2; font-size: 1rem; }
@@ -310,6 +362,147 @@ const songList = (songs: TopSong[]): string => {
     )
     .join('\n');
   return `<ol>\n${items}\n</ol>`;
+};
+
+const TL_LEFT = 110;
+const TL_RIGHT = 590;
+const TL_ROW = 26;
+const TL_TOP = 22;
+
+const runTitle = (run: RunMark): string => {
+  const parts = [formatMoment(run.at), run.kind, run.count === null ? '—' : `${run.count}`];
+  if (run.error !== null) parts.push(run.error);
+  return escape(parts.join(' · '));
+};
+
+/** One row per playlist, time running left to right from eight weeks ago to now. */
+const runTimeline = (
+  history: History,
+  rows: { id: string; name: string }[],
+  generatedAt: string,
+): string => {
+  const oldest = history.weeks[history.weeks.length - 1];
+  if (oldest === undefined) return '';
+  const from = new Date(oldest.fromIso).getTime();
+  const span = Math.max(1, new Date(generatedAt).getTime() - from);
+  const xOf = (iso: string): number =>
+    TL_LEFT + ((new Date(iso).getTime() - from) / span) * (TL_RIGHT - TL_LEFT);
+  const height = TL_TOP + rows.length * TL_ROW + 4;
+
+  const grid = history.weeks
+    .map((w) => {
+      const x = xOf(w.fromIso).toFixed(1);
+      return `<line x1="${x}" y1="${TL_TOP - 6}" x2="${x}" y2="${height - 4}"></line><text x="${x}" y="12">${escape(w.label.split(' – ')[0] ?? '')}</text>`;
+    })
+    .join('');
+
+  const lanes = rows
+    .map((row, i) => {
+      const y = TL_TOP + i * TL_ROW + TL_ROW / 2;
+      const marks = history.runs
+        .filter((r) => r.id === row.id)
+        .sort((a, b) => Number(a.ok === false) - Number(b.ok === false))
+        .map(
+          (r) =>
+            `<circle cx="${xOf(r.at).toFixed(1)}" cy="${y}" r="${r.kind === 'sync' ? 5 : 3}" class="${r.ok ? 'ok' : 'bad'}${r.kind === 'crawl' ? ' crawl' : ''}"><title>${runTitle(r)}</title></circle>`,
+        )
+        .join('');
+      return `<text x="0" y="${y + 4}">${escape(row.name)}</text>${marks}`;
+    })
+    .join('');
+
+  return `<svg class="timeline" viewBox="0 0 600 ${height}" role="img" aria-label="Runs over the last eight weeks">${grid}${lanes}</svg>`;
+};
+
+const failureList = (history: History, rows: { id: string; name: string }[]): string => {
+  const failed = history.runs.filter((r) => !r.ok).reverse();
+  if (failed.length === 0) return '<p class="legend">No failures in the last eight weeks.</p>';
+  const nameOf = (id: string): string => rows.find((r) => r.id === id)?.name ?? id;
+  const items = failed
+    .map(
+      (r) =>
+        `<li><span class="when">${formatMoment(r.at)}</span> ${escape(nameOf(r.id))} · ${r.kind} — ${escape(r.error ?? 'failed')}</li>`,
+    )
+    .join('\n');
+  return `<ul class="failures">\n${items}\n</ul>`;
+};
+
+const coverageRows = (station: StationHistory): string => {
+  const max = Math.max(0, ...station.weeks.map((w) => w.songs));
+  if (max === 0) return '<p class="empty">No plays in the last eight weeks.</p>';
+  return station.weeks
+    .map((w) => {
+      if (w.songs === 0) {
+        return `<div class="cov-row"><span>${escape(w.week.label)}</span><span></span><span class="num">No plays this week</span></div>`;
+      }
+      const found = (w.found / max) * 100;
+      const miss = ((w.songs - w.found) / max) * 100;
+      return `<div class="cov-row"><span>${escape(w.week.label)}</span><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect class="found" width="${found.toFixed(2)}" height="10"></rect><rect class="miss" x="${found.toFixed(2)}" width="${miss.toFixed(2)}" height="10"></rect></svg><span class="num">${w.found} of ${w.songs} found</span></div>`;
+    })
+    .join('\n');
+};
+
+const weeklyTop = (station: StationHistory): string => {
+  const name = `week-${escape(station.id)}`;
+  const switches = station.weeks
+    .map(
+      (w, i) =>
+        `<input type="radio" name="${name}" id="${name}-${i}"${i === 0 ? ' checked' : ''}><label for="${name}-${i}">${escape(w.week.label)}</label>`,
+    )
+    .join('');
+  const panels = station.weeks
+    .map((w) => {
+      if (w.top.length === 0)
+        return '<div class="panel"><p class="empty">No plays this week.</p></div>';
+      const items = w.top
+        .map(
+          (s) => `<li class="song">
+          <div class="rank">${s.rank}</div>
+          <div class="title">${escape(s.title)}</div>
+          <div class="plays">${s.plays}<span>×</span></div>
+          <div class="artist">${escape(s.primaryArtist)}</div>
+        </li>`,
+        )
+        .join('\n');
+      return `<div class="panel"><ol class="week-top">\n${items}\n</ol></div>`;
+    })
+    .join('\n');
+  return `<h3>${escape(station.name)}</h3><div class="weeks">${switches}${panels}</div>`;
+};
+
+const dashboardSections = (model: ReportModel): string => {
+  const rows = [
+    ...model.history.stations.map((s) => ({ id: s.id, name: s.name })),
+    ...model.charts.map((c) => ({ id: c.id, name: c.name })),
+  ];
+  const coverage = model.history.stations
+    .map((s) => `<h3>${escape(s.name)}</h3>\n${coverageRows(s)}`)
+    .join('\n');
+  const tops = model.history.stations.map(weeklyTop).join('\n');
+  return `<section>
+      <div class="head">
+        <h2>Runs</h2>
+        <p>Every crawl (small) and playlist update (large) of the last eight weeks. Red failed — the reasons are listed below.</p>
+      </div>
+      ${runTimeline(model.history, rows, model.generatedAt)}
+      ${failureList(model.history, rows)}
+    </section>
+
+    <section>
+      <div class="head">
+        <h2>Found on Spotify</h2>
+        <p>Distinct songs played each week, Monday to Sunday: green found, red not found.</p>
+      </div>
+      ${coverage}
+    </section>
+
+    <section>
+      <div class="head">
+        <h2>Top 10 per week</h2>
+        <p>The ten most-played songs of each station, week by week.</p>
+      </div>
+      ${tops}
+    </section>`;
 };
 
 export const renderReport = (model: ReportModel): string => {
@@ -418,6 +611,8 @@ ${rows}
   <div class="strip">
 ${strip}
   </div>
+
+${dashboardSections(model)}
 
 ${chartSections}
 

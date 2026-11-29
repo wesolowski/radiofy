@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import { type NewPlaylistSyncRun, type PlaylistSyncRun, playlistSyncRuns } from '../schema.ts';
 
@@ -63,6 +63,14 @@ export const syncRunsRepo = {
       .orderBy(desc(playlistSyncRuns.finishedAt))
       .limit(1)
       .get(),
+
+  finishedSince: (db: Db, fromIso: string): PlaylistSyncRun[] =>
+    db
+      .select()
+      .from(playlistSyncRuns)
+      .where(and(isNotNull(playlistSyncRuns.finishedAt), gte(playlistSyncRuns.finishedAt, fromIso)))
+      .orderBy(asc(playlistSyncRuns.finishedAt))
+      .all(),
 
   countClosedOlderThan: (db: Db, cutoffIso: string): number => {
     const row = db
