@@ -101,18 +101,36 @@ Exit code `0` means every enabled station crawled within the last 36 hours and t
 
 ```bash
 bun run report          # writes storage/report.html
+bun run report:serve    # serves it on http://<host>:8791 (RADIOFY_REPORT_PORT overrides)
 ```
 
-Open the file in a browser. On a headless machine, serve it over the local
-network for as long as you need it:
+The page shows when each playlist was last updated, every run of the last
+eight weeks, how many of each week's songs were found on Spotify, and the top
+ten per station and week. Weeks run Monday to Sunday in `Europe/Warsaw`; the
+newest week shown is the last completed one, so a week appears on the page
+from the first regeneration after it ends. Runs are drawn up to the moment the
+page was generated, and a run still open an hour after it started is shown as
+failed — it was killed, not slow.
+
+The crontab example regenerates the page after every scheduled run. The
+systemd and launchd templates do not: with those, schedule `bun run report`
+after the job yourself. The
+server answers `/` and nothing else — it never maps a URL onto `storage/`,
+where the token and `.env` live — so it is safe to leave running on the local
+network. Keep the port closed to the internet.
+
+To keep it running on a Linux server, install the user unit:
 
 ```bash
-cd storage && bun -e 'Bun.serve({port:8791,fetch:()=>new Response(Bun.file("report.html"),{headers:{"content-type":"text/html; charset=utf-8"}})})'
+cp docs/operations/systemd/radiofy-report.service ~/.config/systemd/user/
+# Adjust the Environment=BUN= line if Bun is elsewhere.
+systemctl --user daemon-reload
+systemctl --user enable --now radiofy-report.service
+sudo loginctl enable-linger "$USER"   # keep user services running without a login
 ```
 
-The page is a snapshot, not a live view: run the command again to refresh it,
-and run a crawl first if the rolling week is empty — the most-played tables are
-built from the same seven-day window `sync` uses.
+The eight weeks need eight weeks of plays plus the current one: run
+`prune-plays` with `--keep-days=64` (the crontab example does).
 
 ## Triage workflow — unmatched songs
 

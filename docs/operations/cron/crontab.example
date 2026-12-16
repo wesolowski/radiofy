@@ -11,7 +11,8 @@
 #      server's clock. Remove the line if the server is already on
 #      Europe/Warsaw, or change it for a different reference timezone.
 #   3. MONITORING: put your health-check URLs in the checkout's .env as
-#      RADIOFY_HEALTHCHECK_WEEKLY and RADIOFY_HEALTHCHECK_CHART. They are
+#      RADIOFY_HEALTHCHECK_WEEKLY and RADIOFY_HEALTHCHECK_CHART (and optionally
+#      RADIOFY_HEALTHCHECK_REPORT). They are
 #      looked up by name below, so the URLs never appear in this file or in
 #      `ps` output. Without them the jobs still run, silently.
 
@@ -27,13 +28,14 @@ RUN=/home/youruser/radiofy/docs/operations/bin/radiofy-cron.sh
 
 # ─── Weekly refresh — Sunday 04:00 Europe/Warsaw ────────────────────────────
 # Crawls the past week for every enabled station, then replaces every station
-# playlist. One job, one exit code, one health check.
-0  4 * * 0  $RUN RADIOFY_HEALTHCHECK_WEEKLY weekly
+# playlist. One job, one exit code, one health check. The report is regenerated
+# after it, joined with ';' so a failed run still shows up on the page.
+0  4 * * 0  $RUN RADIOFY_HEALTHCHECK_WEEKLY weekly; $RUN RADIOFY_HEALTHCHECK_REPORT report
 
 # ─── Chart — daily 05:00 Europe/Warsaw ──────────────────────────────────────
 # A chart moves on its own rhythm, independent of the station schedule.
 # Remove this line if you have no chart configured in config/charts.json.
-0  5 * * *  $RUN RADIOFY_HEALTHCHECK_CHART chart
+0  5 * * *  $RUN RADIOFY_HEALTHCHECK_CHART chart; $RUN RADIOFY_HEALTHCHECK_REPORT report
 
 # ─── Optional: daily crawl — 03:00 Europe/Warsaw ────────────────────────────
 # The weekly job already crawls the whole week, so this is not required. Add it
@@ -45,9 +47,10 @@ RUN=/home/youruser/radiofy/docs/operations/bin/radiofy-cron.sh
 # ─── Optional: monthly housekeeping ────────────────────────────────────────
 # 1st of the month at 05:00 Europe/Warsaw — keeps the local SQLite db small.
 # prune-audit  drops crawl_runs / playlist_sync_runs rows older than 90 days
-# prune-plays  drops the play history older than 30 days
+# prune-plays  drops the play history older than 64 days — the report
+#              shows eight completed weeks plus the current one
 # sync still works fine — it only needs the rolling 7-day window.
 # No health check is configured for these: a missed housekeeping run costs
 # disk space, not data, and the unset variable makes the wrapper stay silent.
 0  5 1 * *  $RUN RADIOFY_HEALTHCHECK_HOUSEKEEPING prune-audit
-5  5 1 * *  $RUN RADIOFY_HEALTHCHECK_HOUSEKEEPING prune-plays
+5  5 1 * *  $RUN RADIOFY_HEALTHCHECK_HOUSEKEEPING prune-plays --keep-days=64

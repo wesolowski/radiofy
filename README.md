@@ -240,13 +240,23 @@ probe (any non-zero exit means something needs attention).
 #### `bun run report`
 
 Writes `storage/report.html`: one page showing when each playlist was last
-updated, the chart's recent runs, the twenty most-played songs of the rolling
-week per station with their play counts, and the ten songs most often not found
-on Spotify. Open it in a browser; regenerate it to refresh.
+updated, every crawl and playlist update of the last eight weeks, how many of
+each week's songs were found on Spotify, the top ten per station for each of
+those weeks, the chart's recent runs, the twenty most-played songs of the
+rolling week, and the ten songs most often not found on Spotify. Weeks run
+Monday to Sunday (`Europe/Warsaw`); the newest week shown is the last
+completed one.
 
 The page is self-contained — no fonts, scripts or styles are fetched — so it
 opens on a machine with no internet. It lands under `storage/`, which is
 gitignored, because it contains listening history and must never be committed.
+
+#### `bun run report:serve`
+
+Serves the generated page on port `8791` (override with
+`RADIOFY_REPORT_PORT`) so any device on the local network can open it. It
+answers `/` only; every other path is a 404. A user systemd unit ships in
+`docs/operations/systemd/radiofy-report.service`.
 
 Only configured stations and charts appear. Rows left behind by station ids
 that are no longer configured are skipped, so a retired station cannot top the
@@ -357,7 +367,8 @@ docs/operations/
 │   └── com.radiofy.chart.plist.template       # macOS: chart refresh, daily 05:00 local
 └── systemd/
     ├── radiofy-weekly.{service,timer}         # Linux: OnCalendar Sun *-*-* 04:00 Europe/Warsaw
-    └── radiofy-chart.{service,timer}          # Linux: OnCalendar *-*-* 05:00 Europe/Warsaw
+    ├── radiofy-chart.{service,timer}          # Linux: OnCalendar *-*-* 05:00 Europe/Warsaw
+    └── radiofy-report.service                 # Linux: serves the report page on port 8791
 ```
 
 Pick **one** scheduler. For a typical Linux server cron is the simplest fit;
@@ -406,8 +417,8 @@ send makes the `||` branch report a failure that never happened.
 ### `cron/crontab.example`
 
 A drop-in `crontab` covering the weekly refresh (Sunday 04:00) and the daily
-chart (05:00), both pinned to `Europe/Warsaw` via `CRON_TZ`, plus monthly
-pruning and a commented-out daily crawl for mid-week self-healing. Adjust the
+chart (05:00), both pinned to `Europe/Warsaw` via `CRON_TZ` and each followed by
+a report regeneration, plus monthly pruning and a commented-out daily crawl for mid-week self-healing. Adjust the
 path variables at the top, then `crontab -e` and paste.
 
 ### `launchd/*.plist.template`
@@ -422,6 +433,9 @@ The Linux equivalent, one unit pair per scheduled command. The `OnCalendar`
 clauses are already correct and `Persistent=true` catches a job missed while the
 machine was off. The only line you may need to edit is `Environment=BUN=` if Bun
 is not at `/usr/local/bin/bun`.
+
+`radiofy-report.service` is a long-running user service for
+`bun run report:serve`; the runbook's "Looking at the week" section installs it.
 
 ---
 
