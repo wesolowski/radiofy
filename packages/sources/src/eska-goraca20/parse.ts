@@ -1,7 +1,7 @@
 import { logger } from '@radiofy/shared';
 import * as cheerio from 'cheerio';
 
-const ID_PATTERN = /-(so(?:-[A-Za-z0-9]{4}){3})\.html/;
+const ID_PATTERN = /(?:^|[^A-Za-z0-9])(so(?:-[A-Za-z0-9]{4}){3})(?![A-Za-z0-9-])/;
 
 export interface ChartParseInput {
   html: string;
@@ -24,9 +24,14 @@ interface ParsedHit {
   title: string;
 }
 
-const extractTrackId = (hrefs: string[]): string | null => {
-  for (const href of hrefs) {
-    const match = ID_PATTERN.exec(href);
+/**
+ * The song id appears in the song page link (markup until late 2026) and in the
+ * hook audio element and cover image (markup since December 2026). Links are
+ * tried first so the older markup keeps resolving to the same id.
+ */
+const extractTrackId = (candidates: string[]): string | null => {
+  for (const candidate of candidates) {
+    const match = ID_PATTERN.exec(candidate);
     if (match?.[1] !== undefined) return match[1];
   }
   return null;
@@ -45,24 +50,34 @@ export const parseChart = ({ html }: ChartParseInput): ChartEntry[] => {
   $('div.single-hit').each((_, el) => {
     const $hit = $(el);
 
-    const hrefs = $hit
-      .find('a[href]')
-      .map((_i, a) => $(a).attr('href') ?? '')
-      .get();
-    const sourceTrackId = extractTrackId(hrefs);
+    const candidates = [
+      ...$hit
+        .find('a[href]')
+        .map((_i, a) => $(a).attr('href') ?? '')
+        .get(),
+      ...$hit
+        .find('audio')
+        .map((_i, a) => [$(a).attr('id') ?? '', $(a).attr('data-src') ?? ''])
+        .get(),
+      ...$hit
+        .find('img[src]')
+        .map((_i, img) => $(img).attr('src') ?? '')
+        .get(),
+    ];
+    const sourceTrackId = extractTrackId(candidates);
     if (sourceTrackId === null) {
       logger.debug('eska-goraca20.parse: skipping entry without a usable track id');
       return;
     }
 
-    const title = $hit.find('a.single-hit__title').first().text().trim();
+    const title = $hit.find('.single-hit__title').first().text().trim();
     if (title === '') {
       logger.debug('eska-goraca20.parse: skipping entry without a title', { sourceTrackId });
       return;
     }
 
     const artists = $hit
-      .find('a.single-hit__author')
+      .find('.single-hit__author')
       .map((_i, a) => $(a).text().trim())
       .get()
       .filter((name) => name !== '');

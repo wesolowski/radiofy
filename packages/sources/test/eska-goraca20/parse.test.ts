@@ -65,6 +65,50 @@ describe('parseChart: live Gorąca 20 fixture', () => {
   });
 });
 
+describe('parseChart: page markup since December 2026', () => {
+  const html = loadFixture('goraca20-2026-12.html');
+  const entries = parseChart({ html });
+
+  test('returns the twenty ranked songs followed by the proposals', () => {
+    const chart = entries.filter((e) => e.section === 'chart');
+    expect(chart.map((e) => e.position)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+    expect(entries.filter((e) => e.section === 'proposal')).toHaveLength(30);
+    expect(entries).toHaveLength(50);
+  });
+
+  test('reads title, artists and the song id without title links', () => {
+    expect(entries[0]).toMatchObject({
+      rank: 1,
+      position: 1,
+      section: 'chart',
+      title: 'Stop the Wedding!',
+      artists: ['Ashe'],
+      sourceTrackId: 'so-NVW6-nzk3-haGZ',
+    });
+    expect(entries.find((e) => e.title === 'Flower in a Hurricane')?.artists).toEqual([
+      'Justice',
+      'Tame Impala',
+      'Sza',
+      'King Gizzard',
+      'The Lizard Wizard',
+    ]);
+  });
+
+  test('leaves out the advertising blocks between the entries', () => {
+    expect(entries.some((e) => e.title === 'Radio ESKA')).toBe(false);
+  });
+
+  test('decodes html entities in titles', () => {
+    expect(entries.some((e) => e.title === "Ain't in La")).toBe(true);
+  });
+
+  test('gives every entry a distinct source track id', () => {
+    const ids = entries.map((e) => e.sourceTrackId);
+    expect(ids.every((id) => /^so(-[A-Za-z0-9]{4}){3}$/.test(id))).toBe(true);
+    expect(new Set(ids).size).toBe(50);
+  });
+});
+
 describe('parseChart: edge cases', () => {
   test('returns an empty list when the page carries no entries', () => {
     expect(parseChart({ html: '<html><body><p>nothing here</p></body></html>' })).toEqual([]);
